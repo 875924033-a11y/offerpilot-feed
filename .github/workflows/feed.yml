@@ -1,0 +1,41 @@
+name: Refresh public job list
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/feed.yml']
+  schedule:
+    - cron: '27 1,4,7,11,15 * * *'
+permissions:
+  contents: write
+concurrency: public-feed
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate public fields and keep the newest snapshot
+        run: |
+          curl --fail --silent --show-error --max-time 50 --max-filesize 3200000 --retry 2 https://offerpilot-jobs.modestbull6.chatgpt.site/jobs-v5.json -o "$RUNNER_TEMP/feed.json"
+          node <<'JS'
+          const fs = require('node:fs');
+          const feed = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/feed.json'));
+          const previous = fs.existsSync('jobs-v5.json') ? JSON.parse(fs.readFileSync('jobs-v5.json')) : null;
+          if (feed.schema !== 'offerpilot.jobs.v1' || !Array.isArray(feed.jobs) || !feed.jobs.length ||
+              !Number.isFinite(Date.parse(feed.generatedAt)) || Date.parse(feed.generatedAt) > Date.now()+300000) throw Error('Invalid feed');
+          if (previous && Date.parse(previous.generatedAt) >= Date.parse(feed.generatedAt)) process.exit(0);
+          const fields = 'title company url city posted until kind education skills verified days months'.split(' ');
+          function job(row) {
+            if (!row.title || !row.url.startsWith('https://')) throw Error('Invalid job');
+            return Object.fromEntries(Object.entries(row).filter(([key]) => fields.includes(key)));
+          }
+          const {schema,date,generatedAt,jobs,campus=[],expired=[]} = feed;
+          const data = {schema,date,generatedAt,jobs:jobs.map(job),campus:campus.map(job),expired:expired.filter(u=>typeof u==='string' && u.startsWith('https://'))};
+          fs.writeFileSync('jobs-v5.json',JSON.stringify(data));
+          console.log(generatedAt,jobs.length,campus.length);
+          JS
+          git add jobs-v5.json
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Refresh public job list"
+            git push
+          fi
