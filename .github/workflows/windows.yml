@@ -1,0 +1,49 @@
+name: Mirror signed Windows student releases
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/windows.yml']
+  schedule:
+    - cron: '12 * * * *'
+permissions:
+  contents: write
+concurrency: public-feed
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify publisher signature and ZIP before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          base=https://offerpilot-jobs.modestbull6.chatgpt.site/windows/public
+          curl -fsS --max-time 35 --retry 2 "$base/channel" -o new-channel.txt
+          if [ ! -s new-channel.txt ] || cmp -s new-channel.txt channel.txt; then exit 0; fi
+          node <<'JS'
+          const fs = require('node:fs'), crypto = require('node:crypto');
+          const key = crypto.createPublicKey({format:'jwk', key:{kty:'RSA',e:'AQAB',n:'sz_FpTaBIv0nFCoSwImkPomqshb7JcnsAdw4R_9bbhl3ffwBETrLQ0d68yLsuOp5KdA8UeAHaJkkLRg3y9lTTc5WXe9MiJwmKmZlL-5RTD9550JaNBr10wMvurQOFKH_a5l8qa0xRvz-QwBKBDxHRETUyZTzjLdfyncu8MMkqgfyoq-MMDUpdTj1N-Fjhw_FgkfLocuWsyRUPRAP62EU_s9_HAaW3IOjylcsuKQRADUg9FnU9LHoYtnACT0x2mHrFW6W6ByXLJZNuxy_WjEoSQUvfEY6lrz1azgYRHch_PGIrXKyPUcSma3AsEd2REKdWJqC6yASeXs9eizcGcJHwcKrdoXowKap0m8tewc8X0ZHAhP7E-FWf3BGuh1u_GV1rayigKjjG5Bd3bG-IzYUHk-b7bowQa2epMpVRqU7WqvfyqVBtPnsqMS43vJF--ynpZ9sdA0e3ktpY4LsEL0cZbCdypLhLLbfE9Sbl348pnoApnunygGCdGKzENUI4w5B'}});
+          const [header,version,size,hash,notes,sig,...extra] = fs.readFileSync('new-channel.txt','ascii').split('|');
+          const signed = [header,version,size,hash,notes].join('|');
+          if(header!=='OPWIN1'||extra.length||!/^\d{1,4}(\.\d{1,4}){3}$/.test(version)||!/^[a-f0-9]{64}$/.test(hash)||
+             !crypto.verify('sha256',Buffer.from(signed),key,Buffer.from(sig,'base64'))) throw Error('Invalid signature');
+          const number = v=>v.split('.').reduce((x,y)=>x*10000n+BigInt(y),0n);
+          if(fs.existsSync('channel.txt') && number(version)<=number(fs.readFileSync('channel.txt','ascii').split('|')[1])) throw Error('Refuse older build');
+          JS
+          IFS='|' read -r header version size hash rest < new-channel.txt || test -n "$hash"
+          file=OfferPilot-Windows-x64.zip
+          curl -fsS --retry 2 --max-filesize 80000000 --max-time 120 "$base/build/$hash" -o "$file"
+          echo "$hash  $file" | sha256sum -c
+          test "$(stat -c%s "$file")" = "$size"
+          if ! gh release view "v$version" >/dev/null 2>&1; then
+            gh release create "v$version" "$file" --title "OfferPilot Windows $version" --notes "Windows x64 · SHA-256 $hash"
+          fi
+          mkdir verify
+          gh release download "v$version" -p "$file" -D verify
+          cmp "verify/$file" "$file"
+          mv new-channel.txt channel.txt
+          git add channel.txt
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish signed manifest $version"
+          git push
