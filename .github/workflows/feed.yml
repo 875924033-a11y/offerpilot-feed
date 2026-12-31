@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: main
       - name: Validate public fields and keep the newest snapshot
         run: |
           curl --fail --silent --show-error --max-time 50 --max-filesize 3200000 --retry 2 https://offerpilot-jobs.modestbull6.chatgpt.site/jobs-v5.json -o "$RUNNER_TEMP/feed.json"
@@ -39,3 +41,15 @@ jobs:
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Refresh public job list"
             git push
           fi
+
+      - name: Refresh jsDelivr cache if this mirror is stale
+        run: |
+          set -eu
+          path="gh/$GITHUB_REPOSITORY@main/jobs-v5.json"
+          cached="$RUNNER_TEMP/cached-copy"
+          if curl -fsS --max-time 12 --max-filesize 3200000 "https://cdn.jsdelivr.net/$path" -o "$cached" && cmp -s "$cached" jobs-v5.json; then
+            echo 'CDN is current'
+            exit 0
+          fi
+          curl -fsS --max-time 25 --retry 2 "https://purge.jsdelivr.net/$path" -o "$RUNNER_TEMP/purged.json"
+          node -e 'const x=require(process.env.RUNNER_TEMP+"/purged.json"); const r=Object.values(x.paths||{})[0]; if(!r || r.throttled || Object.values(r.providers||{}).includes(false)) throw Error("CDN refresh not confirmed"); console.log("CDN refresh",x.status)'
